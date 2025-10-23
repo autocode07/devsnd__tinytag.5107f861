@@ -311,12 +311,29 @@ class MP4(TinyTag):
 
         @classmethod
         def make_number_parser(cls, fieldname1, fieldname2):
-            def _(data_atom):
-                number_data = data_atom[8:14]
-                numbers = struct.unpack('>HHH', number_data)
-                # for some reason the first number is always irrelevant.
-                return {fieldname1: numbers[1], fieldname2: numbers[2]}
-            return _
+            def parse_number_atom(data_atom):
+                data_type = struct.unpack('>I', data_atom[:4])[0]
+                # Skip header (8 bytes: 4 for type, 4 for flags/reserved)
+                data = data_atom[8:]
+        
+                # The data typically contains two 16-bit or 32-bit big-endian integers
+                # First number is the current (track/disc), second is the total
+                if len(data) >= 4:
+                    # Try parsing as two 16-bit integers first (common format)
+                    if len(data) >= 4:
+                        current = struct.unpack('>H', data[2:4])[0]  # Skip first 2 bytes, read current
+                        total = struct.unpack('>H', data[4:6])[0] if len(data) >= 6 else 0
+                
+                        result = {}
+                        if current > 0:
+                            result[fieldname1] = current
+                        if total > 0:
+                            result[fieldname2] = total
+                        return result
+        
+                return {}
+    
+            return parse_number_atom
 
         @classmethod
         def parse_id3v1_genre(cls, data_atom):
