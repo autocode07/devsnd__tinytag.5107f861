@@ -900,41 +900,6 @@ class Ogg(TinyTag):
                 break
             page_start_pos = fh.tell()
 
-    def _parse_vorbis_comment(self, fh):
-        # for the spec, see: http://xiph.org/vorbis/doc/v-comment.html
-        # discnumber tag based on: https://en.wikipedia.org/wiki/Vorbis_comment
-        # https://sno.phy.queensu.ca/~phil/exiftool/TagNames/Vorbis.html
-        comment_type_to_attr_mapping = {
-            'album': 'album',
-            'albumartist': 'albumartist',
-            'title': 'title',
-            'artist': 'artist',
-            'date': 'year',
-            'tracknumber': 'track',
-            'totaltracks': 'track_total',
-            'discnumber': 'disc',
-            'totaldiscs': 'disc_total',
-            'genre': 'genre',
-            'description': 'comment',
-            'composer': 'composer',
-        }
-        vendor_length = struct.unpack('I', fh.read(4))[0]
-        fh.seek(vendor_length, os.SEEK_CUR)  # jump over vendor
-        elements = struct.unpack('I', fh.read(4))[0]
-        for i in range(elements):
-            length = struct.unpack('I', fh.read(4))[0]
-            try:
-                keyvalpair = codecs.decode(fh.read(length), 'UTF-8')
-            except UnicodeDecodeError:
-                continue
-            if '=' in keyvalpair:
-                key, value = keyvalpair.split('=', 1)
-                if DEBUG:
-                    stderr('Found Vorbis Comment', key, value[:64])
-                fieldname = comment_type_to_attr_mapping.get(key.lower())
-                if fieldname:
-                    self._set_field(fieldname, value)
-
     def _parse_pages(self, fh):
         # for the spec, see: https://wiki.xiph.org/Ogg
         previous_page = b''  # contains data from previous (continuing) pages
