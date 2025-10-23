@@ -1285,7 +1285,7 @@ class Wma(TinyTag):
                 fh.seek(object_size - 24, os.SEEK_CUR)  # read over onknown object ids
 
 
-class Aiff(ID3):
+class Aiff():
     #
     # AIFF is part of the IFF family of file formats.  That means it has a _wide_
     # variety of things that can appear in it.  However... Python natively
