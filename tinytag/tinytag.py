@@ -714,22 +714,6 @@ class ID3(TinyTag):
         self._bytepos_after_id3v2 = size
         return size, extended, major
 
-    def _parse_id3v2(self, fh):
-        size, extended, major = self._parse_id3v2_header(fh)
-        if size:
-            end_pos = fh.tell() + size
-            parsed_size = 0
-            if extended:  # just read over the extended header.
-                size_bytes = struct.unpack('4B', _read(fh, 6)[0:4])
-                extd_size = self._calc_size(size_bytes, 7)
-                fh.seek(extd_size - 6, os.SEEK_CUR)  # jump over extended_header
-            while parsed_size < size:
-                frame_size = self._parse_frame(fh, id3version=major)
-                if frame_size == 0:
-                    break
-                parsed_size += frame_size
-            fh.seek(end_pos, os.SEEK_SET)
-
     def _parse_id3v1(self, fh):
         if fh.read(3) == b'TAG':  # check if this is an ID3 v1 tag
             def asciidecode(x):
