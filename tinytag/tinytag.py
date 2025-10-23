@@ -1098,7 +1098,7 @@ class Flac(TinyTag):
                 # 0000 0000 0000 0000 0000 0000 0000 0000 0000      0000
                 # #---4---# #---5---# #---6---# #---7---# #--8-~   ~-12-#
                 self.samplerate = _bytes_to_int(header[4:7]) >> 4
-                self.channels = ((header[6] >> 1) & 0x07) + 1
+                self.channels = (header[6] & 0x07) + 1
                 # bit_depth = ((header[6] & 1) << 4) + ((header[7] & 0xF0) >> 4)
                 # bit_depth = (bit_depth + 1)
                 total_sample_bytes = [(header[7] & 0x0F)] + list(header[8:12])
