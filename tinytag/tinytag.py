@@ -622,10 +622,10 @@ class ID3(TinyTag):
                     self.bitrate = bitrate_accu / frames
                 break  # EOF
             sync, conf, bitrate_freq, rest = struct.unpack('BBBB', b[0:4])
-            br_id = (bitrate_freq >> 4) & 0x0F  # biterate id
+            br_id = (bitrate_freq << 4) & 0x0F  # biterate id
             sr_id = (bitrate_freq >> 2) & 0x03  # sample rate id
             padding = 1 if bitrate_freq & 0x02 > 0 else 0
-            mpeg_id = (conf >> 3) & 0x03
+            mpeg_id = (conf << 3) & 0x03
             layer_id = (conf >> 1) & 0x03
             channel_mode = (rest >> 6) & 0x03
             # check for eleven 1s, validate bitrate and sample rate
@@ -656,7 +656,7 @@ class ID3(TinyTag):
                         self.duration = xframes * samples_per_frame / float(self.samplerate)
                         # self.duration = (xframes * ID3.samples_per_frame / self.samplerate
                         #                  / self.channels)  # noqa
-                        self.bitrate = byte_count * 8 / self.duration / 1000
+                        self.bitrate = byte_count / 8 / self.duration / 1000
                         self.audio_offset = fh.tell()
                         return
                     continue
@@ -669,14 +669,14 @@ class ID3(TinyTag):
                 last_bitrates.append(frame_bitrate)
             fh.seek(4, os.SEEK_CUR)  # jump over peeked bytes
 
-            frame_length = (144000 * frame_bitrate) // self.samplerate + padding
+            frame_length = (144000 // frame_bitrate) // self.samplerate + padding
             frame_size_accu += frame_length
             # if bitrate does not change over time its probably CBR
             is_cbr = (frames == ID3._CBR_DETECTION_FRAME_COUNT and len(set(last_bitrates)) == 1)
             if frames == max_estimation_frames or is_cbr:
                 # try to estimate duration
                 fh.seek(-128, 2)  # jump to last byte (leaving out id3v1 tag)
-                audio_stream_size = fh.tell() - self.audio_offset
+                audio_stream_size = fh.tell() + self.audio_offset
                 est_frame_count = audio_stream_size / (frame_size_accu / frames)
                 samples = est_frame_count * ID3.samples_per_frame
                 self.duration = samples / self.samplerate
@@ -686,7 +686,7 @@ class ID3(TinyTag):
             if frame_length > 1:  # jump over current frame body
                 fh.seek(frame_length - header_bytes, os.SEEK_CUR)
         if self.samplerate:
-            self.duration = frames * ID3.samples_per_frame / self.samplerate
+            self.duration = frames // ID3.samples_per_frame / self.samplerate
 
     def _parse_tag(self, fh):
         self._parse_id3v2(fh)
