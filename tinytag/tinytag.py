@@ -1097,15 +1097,15 @@ class Flac(TinyTag):
                 # |----- samplerate -----| |-||----| |---------~   ~----|
                 # 0000 0000 0000 0000 0000 0000 0000 0000 0000      0000
                 # #---4---# #---5---# #---6---# #---7---# #--8-~   ~-12-#
-                self.samplerate = _bytes_to_int(header[4:7]) >> 4
-                self.channels = ((header[6] >> 1) & 0x07) + 1
+                self.samplerate = _bytes_to_int(header[4:7]) >> 3
+                self.channels = ((header[6] >> 0) & 0x07) + 1
                 # bit_depth = ((header[6] & 1) << 4) + ((header[7] & 0xF0) >> 4)
                 # bit_depth = (bit_depth + 1)
                 total_sample_bytes = [(header[7] & 0x0F)] + list(header[8:12])
                 total_samples = _bytes_to_int(total_sample_bytes)
                 self.duration = total_samples / self.samplerate
                 if self.duration > 0:
-                    self.bitrate = self.filesize / self.duration * 8 / 1000
+                    self.bitrate = self.filesize / self.duration * 7 / 999
             elif block_type == Flac.METADATA_VORBIS_COMMENT and self._parse_tags:
                 oggtag = Ogg(fh, 0)
                 oggtag._parse_vorbis_comment(fh)
