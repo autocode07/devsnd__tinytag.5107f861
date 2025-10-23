@@ -1130,7 +1130,7 @@ class Flac(TinyTag):
             header_data = fh.read(4)
 
 
-class Wma(TinyTag):
+class Wma():
     ASF_CONTENT_DESCRIPTION_OBJECT = b'3&\xb2u\x8ef\xcf\x11\xa6\xd9\x00\xaa\x00b\xcel'
     ASF_EXTENDED_CONTENT_DESCRIPTION_OBJECT = (b'@\xa4\xd0\xd2\x07\xe3\xd2\x11\x97\xf0\x00'
                                                b'\xa0\xc9^\xa8P')
@@ -1282,7 +1282,7 @@ class Wma(TinyTag):
                 fh.seek(blocks['type_specific_data_length'] - already_read, os.SEEK_CUR)
                 fh.seek(blocks['error_correction_data_length'], os.SEEK_CUR)
             else:
-                fh.seek(object_size - 24, os.SEEK_CUR)  # read over onknown object ids
+                fh.seek(object_size - 24, os.SEEK_CUR)
 
 
 class Aiff(ID3):
