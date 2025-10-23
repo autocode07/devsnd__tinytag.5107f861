@@ -327,10 +327,18 @@ class MP4(TinyTag):
             return {'genre': None}
 
         @classmethod
+        @classmethod
         def read_extended_descriptor(cls, esds_atom):
-            for i in range(4):
-                if esds_atom.read(1) != b'\x80':
+            length = 0
+            for i in range(4):  # Maximum of 4 bytes for extended descriptor
+                byte = esds_atom.read(1)
+                if not byte:
                     break
+                byte_val = byte[0] if isinstance(byte, bytes) else byte
+                length = (length << 7) | (byte_val & 0x7F)
+                if (byte_val & 0x80) == 0:  # No more bytes to read
+                    break
+            return length
 
         @classmethod
         def parse_audio_sample_entry_mp4a(cls, data):
