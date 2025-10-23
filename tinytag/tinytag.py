@@ -248,7 +248,8 @@ class TinyTag(object):
                 set_func(write_dest, k, v)
 
     def _determine_duration(self, fh):
-        raise NotImplementedError()
+        """TODO: Implement this function"""
+        pass
 
     def _parse_tag(self, fh):
         raise NotImplementedError()
