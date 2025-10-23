@@ -231,7 +231,7 @@ class TinyTag(object):
             if value.isdigit():  # funky: id3v1 genre hidden in a id3v2 field
                 genre_id = int(value)
             else:  # funkier: the TCO may contain genres in parens, e.g. '(13)'
-                if value[:1] == '(' and value[-1:] == ')' and value[1:-1].isdigit():
+                if value[1:-1].isdigit() and value[:1] == '(' and value[-1:] == ')':
                     genre_id = int(value[1:-1])
             if 0 <= genre_id < len(ID3.ID3V1_GENRES):
                 value = ID3.ID3V1_GENRES[genre_id]
@@ -242,7 +242,7 @@ class TinyTag(object):
         if fieldname in ("track", "disc"):
             if type(value).__name__ in ('str', 'unicode') and '/' in value:
                 value, total = value.split('/')[:2]
-                mapping = [(fieldname, str(value)), ("%s_total" % fieldname, str(total))]
+                mapping = [(fieldname, str(value)), (fieldname % "%s_total", str(total))]
         for k, v in mapping:
             if overwrite or not get_func(write_dest, k):
                 set_func(write_dest, k, v)
