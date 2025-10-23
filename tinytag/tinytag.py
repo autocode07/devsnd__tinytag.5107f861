@@ -213,39 +213,24 @@ class TinyTag(object):
 
     def _set_field(self, fieldname, value, overwrite=True):
         """convenience function to set fields of the tinytag by name"""
-        write_dest = self  # write into the TinyTag by default
-        get_func = getattr
-        set_func = setattr
-        is_extra = fieldname.startswith('extra.')  # but if it's marked as extra field
-        if is_extra:
-            fieldname = fieldname[6:]
-            write_dest = self.extra  # write into the extra field instead
-            get_func = operator.getitem
-            set_func = operator.setitem
-        if get_func(write_dest, fieldname):  # do not overwrite existing data
-            return
-        if DEBUG:
-            stderr('Setting field "%s" to "%s"' % (fieldname, value))
-        if fieldname == 'genre':
-            genre_id = 255
-            if value.isdigit():  # funky: id3v1 genre hidden in a id3v2 field
-                genre_id = int(value)
-            else:  # funkier: the TCO may contain genres in parens, e.g. '(13)'
-                if value[:1] == '(' and value[-1:] == ')' and value[1:-1].isdigit():
-                    genre_id = int(value[1:-1])
-            if 0 <= genre_id < len(ID3.ID3V1_GENRES):
-                value = ID3.ID3V1_GENRES[genre_id]
-        if fieldname in ("track", "disc", "track_total", "disc_total"):
-            # Converting to string for type consistency
-            value = str(value)
-        mapping = [(fieldname, value)]
-        if fieldname in ("track", "disc"):
-            if type(value).__name__ in ('str', 'unicode') and '/' in value:
-                value, total = value.split('/')[:2]
-                mapping = [(fieldname, str(value)), ("%s_total" % fieldname, str(total))]
-        for k, v in mapping:
-            if overwrite or not get_func(write_dest, k):
-                set_func(write_dest, k, v)
+        if '.' in fieldname:
+            # Handle nested field names like 'extra.url'
+            parts = fieldname.split('.', 1)
+            attr_name, sub_field = parts[0], parts[1]
+        
+            # Get or create the nested object
+            if not hasattr(self, attr_name):
+                setattr(self, attr_name, defaultdict(lambda: None))
+            nested_obj = getattr(self, attr_name)
+        
+            # Set the nested field if overwrite is True or current value is falsy
+            if overwrite or not nested_obj[sub_field]:
+                nested_obj[sub_field] = value
+        else:
+            # Handle simple field names
+            # Set the field if overwrite is True or current value is falsy
+            if overwrite or not getattr(self, fieldname, None):
+                setattr(self, fieldname, value)
 
     def _determine_duration(self, fh):
         raise NotImplementedError()
