@@ -759,41 +759,93 @@ class ID3(TinyTag):
         # ID3v2.2 especially ugly. see: http://id3.org/id3v2-00
         frame_header_size = 6 if id3version == 2 else 10
         frame_size_bytes = 3 if id3version == 2 else 4
-        binformat = '3s3B' if id3version == 2 else '4s4B2B'
-        bits_per_byte = 7 if id3version == 4 else 8  # only id3v2.4 is synchsafe
-        frame_header_data = fh.read(frame_header_size)
-        if len(frame_header_data) != frame_header_size:
+    
+        frame_header = fh.read(frame_header_size)
+        if len(frame_header) < frame_header_size:
             return 0
-        frame = struct.unpack(binformat, frame_header_data)
-        frame_id = self._decode_string(frame[0])
-        frame_size = self._calc_size(frame[1:1 + frame_size_bytes], bits_per_byte)
-        if DEBUG:
-            stderr('Found id3 Frame %s at %d-%d of %d' %
-                   (frame_id, fh.tell(), fh.tell() + frame_size, self.filesize))
-        if frame_size > 0:
-            # flags = frame[1+frame_size_bytes:] # dont care about flags.
-            if frame_id not in ID3.PARSABLE_FRAME_IDS:  # jump over unparsable frames
-                fh.seek(frame_size, os.SEEK_CUR)
-                return frame_size
-            content = fh.read(frame_size)
-            fieldname = ID3.FRAME_ID_TO_FIELD.get(frame_id)
-            if fieldname:
-                language = fieldname in ("comment", "extra.lyrics")
-                self._set_field(fieldname, self._decode_string(content, language))
-            elif frame_id in self.IMAGE_FRAME_IDS and self._load_image:
-                # See section 4.14: http://id3.org/id3v2.4.0-frames
-                encoding = content[0:1]
-                if frame_id == 'PIC':  # ID3 v2.2:
-                    desc_start_pos = 1 + 3 + 1  # skip encoding (1), imgformat (3), pictype(1)
-                else:  # ID3 v2.3+
-                    desc_start_pos = content.index(b'\x00', 1) + 1 + 1  # skip mimetype, pictype(1)
-                # latin1 and utf-8 are 1 byte
-                termination = b'\x00' if encoding in (b'\x00', b'\x03') else b'\x00\x00'
-                desc_length = ID3.index_utf16(content[desc_start_pos:], termination)
-                desc_end_pos = desc_start_pos + desc_length + len(termination)
-                self._image_data = content[desc_end_pos:]
-            return frame_size
-        return 0
+    
+        frame = struct.unpack('4s', frame_header[:4])[0] if id3version != 2 else struct.unpack('3s', frame_header[:3])[0]
+        frame = frame.decode('ascii', 'replace').rstrip('\x00')
+    
+        if id3version == 2:
+            frame_size = struct.unpack('>I', b'\x00' + frame_header[3:6])[0]
+        else:
+            frame_size = struct.unpack('>I', frame_header[4:8])[0]
+            if id3version == 4:
+                # ID3v2.4 uses synchsafe integers
+                frame_size = self._calc_size(struct.unpack('4B', frame_header[4:8]), 7)
+    
+        if frame_size <= 0 or frame_size > 1024 * 1024:  # reasonable limit
+            return frame_header_size
+    
+        if frame not in self.PARSABLE_FRAME_IDS:
+            fh.seek(frame_size, os.SEEK_CUR)
+            return frame_header_size + frame_size
+    
+        content = fh.read(frame_size)
+        if len(content) < frame_size:
+            return frame_header_size + len(content)
+    
+        fieldname = self.FRAME_ID_TO_FIELD.get(frame)
+    
+        if frame in self.IMAGE_FRAME_IDS and self._load_image:
+            if frame == 'APIC':  # ID3v2.3/2.4
+                # Skip text encoding, MIME type and picture type
+                try:
+                    encoding = content[0:1]
+                    mime_end = content.find(b'\x00', 1)
+                    if mime_end != -1:
+                        pic_type_pos = mime_end + 1
+                        desc_end = content.find(b'\x00', pic_type_pos + 1)
+                        if desc_end != -1:
+                            self._image_data = content[desc_end + 1:]
+                except (IndexError, ValueError):
+                    pass
+            elif frame == 'PIC':  # ID3v2.2
+                try:
+                    encoding = content[0:1]
+                    # 3 bytes for image format, 1 byte for picture type
+                    desc_start = 5
+                    desc_end = content.find(b'\x00', desc_start)
+                    if desc_end != -1:
+                        self._image_data = content[desc_end + 1:]
+                except (IndexError, ValueError):
+                    pass
+        elif frame in ('COMM', 'COM'):  # Comment frame
+            if len(content) > 4:
+                try:
+                    language = content[1:4]  # Skip encoding byte, get language
+                    desc_text = content[4:]
+                    # Find the end of the description (null-terminated)
+                    null_pos = desc_text.find(b'\x00')
+                    if null_pos != -1:
+                        comment_text = desc_text[null_pos + 1:]
+                    else:
+                        comment_text = desc_text
+                    decoded_text = self._decode_string(content[0:1] + comment_text, language=True)
+                    if fieldname:
+                        self._set_field(fieldname, decoded_text)
+                except (UnicodeDecodeError, IndexError):
+                    pass
+        elif frame in ('TXXX', 'TXX'):  # User-defined text frame
+            if len(content) > 1:
+                try:
+                    # Find null separator between description and value
+                    null_pos = content.find(b'\x00', 1)
+                    if null_pos != -1:
+                        description = self._decode_string(content[0:1] + content[1:null_pos])
+                        value = self._decode_string(content[0:1] + content[null_pos + 1:])
+                        self._set_field('extra.' + description.lower(), value)
+                except (UnicodeDecodeError, IndexError):
+                    pass
+        elif fieldname:  # Regular text frame
+            try:
+                decoded_text = self._decode_string(content)
+                self._set_field(fieldname, decoded_text)
+            except UnicodeDecodeError:
+                pass
+    
+        return frame_header_size + frame_size
 
     def _decode_string(self, bytestr, language=False):
         default_encoding = 'ISO-8859-1'
