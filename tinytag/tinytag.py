@@ -548,15 +548,6 @@ class ID3(TinyTag):
         'Podcast', 'Indie Rock', 'G-Funk', 'Dubstep', 'Garage Rock', 'Psybient',
     ]
 
-    def __init__(self, filehandler, filesize, *args, **kwargs):
-        TinyTag.__init__(self, filehandler, filesize, *args, **kwargs)
-        # save position after the ID3 tag for duration mesurement speedup
-        self._bytepos_after_id3v2 = None
-
-    @classmethod
-    def set_estimation_precision(cls, estimation_in_seconds):
-        cls._MAX_ESTIMATION_SEC = estimation_in_seconds
-
     # see this page for the magic values used in mp3:
     # http://www.mpgedit.org/mpgedit/mpeg_format/mpeghdr.htm
     samplerates = [
@@ -585,21 +576,109 @@ class ID3(TinyTag):
         1,  # 11 Single channel (Mono)
     ]
 
+    def _parse_tag(self, fh):
+        self._parse_id3v2(fh)
+        attrs = ['track', 'track_total', 'title', 'artist', 'album', 'albumartist', 'year', 'genre']
+        has_all_tags = all(getattr(self, attr) for attr in attrs)
+        if not has_all_tags and self.filesize > 128:
+            fh.seek(-128, os.SEEK_END)  # try parsing id3v1 in last 128 bytes
+            self._parse_id3v1(fh)
+
+    def _parse_id3v1(self, fh):
+        if fh.read(3) == b'TAG':  # check if this is an ID3 v1 tag
+            def asciidecode(x):
+                return self._unpad(codecs.decode(x, self._default_encoding or 'latin1'))
+            fields = fh.read(30 + 30 + 30 + 4 + 30 + 1)
+            self._set_field('title', asciidecode(fields[:30]), overwrite=False)
+            self._set_field('artist', asciidecode(fields[30:60]), overwrite=False)
+            self._set_field('album', asciidecode(fields[60:90]), overwrite=False)
+            self._set_field('year', asciidecode(fields[90:94]), overwrite=False)
+            comment = fields[94:124]
+            if b'\x00\x00' < comment[-2:] < b'\x01\x00':
+                self._set_field('track', str(ord(comment[-1:])), overwrite=False)
+                comment = comment[:-2]
+            self._set_field('comment', asciidecode(comment), overwrite=False)
+            genre_id = ord(fields[124:125])
+            if genre_id < len(ID3.ID3V1_GENRES):
+                self._set_field('genre', ID3.ID3V1_GENRES[genre_id], overwrite=False)
+
     @staticmethod
-    def _parse_xing_header(fh):
-        # see: http://www.mp3-tech.org/programmer/sources/vbrheadersdk.zip
-        fh.seek(4, os.SEEK_CUR)  # read over Xing header
-        header_flags = struct.unpack('>i', fh.read(4))[0]
-        frames = byte_count = toc = vbr_scale = None
-        if header_flags & 1:  # FRAMES FLAG
-            frames = struct.unpack('>i', fh.read(4))[0]
-        if header_flags & 2:  # BYTES FLAG
-            byte_count = struct.unpack('>i', fh.read(4))[0]
-        if header_flags & 4:  # TOC FLAG
-            toc = [struct.unpack('>i', fh.read(4))[0] for _ in range(25)]  # 100 bytes
-        if header_flags & 8:  # VBR SCALE FLAG
-            vbr_scale = struct.unpack('>i', fh.read(4))[0]
-        return frames, byte_count, toc, vbr_scale
+    def index_utf16(s, search):
+        for i in range(0, len(s), len(search)):
+            if s[i:i + len(search)] == search:
+                return i
+        return -1
+
+    def __init__(self, filehandler, filesize, *args, **kwargs):
+        TinyTag.__init__(self, filehandler, filesize, *args, **kwargs)
+        # save position after the ID3 tag for duration mesurement speedup
+        self._bytepos_after_id3v2 = None
+
+    def _parse_id3v2_header(self, fh):
+        size, extended, major = 0, None, None
+        # for info on the specs, see: http://id3.org/Developer%20Information
+        header = struct.unpack('3sBBB4B', _read(fh, 10))
+        tag = codecs.decode(header[0], 'ISO-8859-1')
+        # check if there is an ID3v2 tag at the beginning of the file
+        if tag == 'ID3':
+            major, rev = header[1:3]
+            if DEBUG:
+                stderr('Found id3 v2.%s' % major)
+            # unsync = (header[3] & 0x80) > 0
+            extended = (header[3] & 0x40) > 0
+            # experimental = (header[3] & 0x20) > 0
+            # footer = (header[3] & 0x10) > 0
+            size = self._calc_size(header[4:8], 7)
+        self._bytepos_after_id3v2 = size
+        return size, extended, major
+
+    def _decode_string(self, bytestr, language=False):
+        default_encoding = 'ISO-8859-1'
+        if self._default_encoding:
+            default_encoding = self._default_encoding
+        try:  # it's not my fault, this is the spec.
+            first_byte = bytestr[:1]
+            if first_byte == b'\x00':  # ISO-8859-1
+                bytestr = bytestr[1:]
+                encoding = default_encoding
+            elif first_byte == b'\x01':  # UTF-16 with BOM
+                bytestr = bytestr[1:]
+                # remove language (but leave BOM)
+                if language:
+                    if bytestr[3:5] in (b'\xfe\xff', b'\xff\xfe'):
+                        bytestr = bytestr[3:]
+                    if bytestr[:3].isalpha() and bytestr[3:4] == b'\x00':
+                        bytestr = bytestr[4:]  # remove language
+                    if bytestr[:1] == b'\x00':
+                        bytestr = bytestr[1:]  # strip optional additional null byte
+                # read byte order mark to determine endianness
+                encoding = 'UTF-16be' if bytestr[0:2] == b'\xfe\xff' else 'UTF-16le'
+                # strip the bom if it exists
+                if bytestr[:2] in (b'\xfe\xff', b'\xff\xfe'):
+                    bytestr = bytestr[2:] if len(bytestr) % 2 == 0 else bytestr[2:-1]
+                # remove ADDITIONAL EXTRA BOM :facepalm:
+                if bytestr[:4] == b'\x00\x00\xff\xfe':
+                    bytestr = bytestr[4:]
+            elif first_byte == b'\x02':  # UTF-16LE
+                # strip optional null byte, if byte count uneven
+                bytestr = bytestr[1:-1] if len(bytestr) % 2 == 0 else bytestr[1:]
+                encoding = 'UTF-16le'
+            elif first_byte == b'\x03':  # UTF-8
+                bytestr = bytestr[1:]
+                encoding = 'UTF-8'
+            else:
+                bytestr = bytestr
+                encoding = default_encoding  # wild guess
+            if language and bytestr[:3].isalpha() and bytestr[3:4] == b'\x00':
+                bytestr = bytestr[4:]  # remove language
+            errors = 'ignore' if self._ignore_errors else 'strict'
+            return self._unpad(codecs.decode(bytestr, encoding, errors))
+        except UnicodeDecodeError:
+            raise TinyTagException('Error decoding ID3 Tag!')
+
+    @classmethod
+    def set_estimation_precision(cls, estimation_in_seconds):
+        cls._MAX_ESTIMATION_SEC = estimation_in_seconds
 
     def _determine_duration(self, fh):
         # if tag reading was disabled, find start position of audio data
@@ -688,72 +767,21 @@ class ID3(TinyTag):
         if self.samplerate:
             self.duration = frames * ID3.samples_per_frame / self.samplerate
 
-    def _parse_tag(self, fh):
-        self._parse_id3v2(fh)
-        attrs = ['track', 'track_total', 'title', 'artist', 'album', 'albumartist', 'year', 'genre']
-        has_all_tags = all(getattr(self, attr) for attr in attrs)
-        if not has_all_tags and self.filesize > 128:
-            fh.seek(-128, os.SEEK_END)  # try parsing id3v1 in last 128 bytes
-            self._parse_id3v1(fh)
-
-    def _parse_id3v2_header(self, fh):
-        size, extended, major = 0, None, None
-        # for info on the specs, see: http://id3.org/Developer%20Information
-        header = struct.unpack('3sBBB4B', _read(fh, 10))
-        tag = codecs.decode(header[0], 'ISO-8859-1')
-        # check if there is an ID3v2 tag at the beginning of the file
-        if tag == 'ID3':
-            major, rev = header[1:3]
-            if DEBUG:
-                stderr('Found id3 v2.%s' % major)
-            # unsync = (header[3] & 0x80) > 0
-            extended = (header[3] & 0x40) > 0
-            # experimental = (header[3] & 0x20) > 0
-            # footer = (header[3] & 0x10) > 0
-            size = self._calc_size(header[4:8], 7)
-        self._bytepos_after_id3v2 = size
-        return size, extended, major
-
-    def _parse_id3v2(self, fh):
-        size, extended, major = self._parse_id3v2_header(fh)
-        if size:
-            end_pos = fh.tell() + size
-            parsed_size = 0
-            if extended:  # just read over the extended header.
-                size_bytes = struct.unpack('4B', _read(fh, 6)[0:4])
-                extd_size = self._calc_size(size_bytes, 7)
-                fh.seek(extd_size - 6, os.SEEK_CUR)  # jump over extended_header
-            while parsed_size < size:
-                frame_size = self._parse_frame(fh, id3version=major)
-                if frame_size == 0:
-                    break
-                parsed_size += frame_size
-            fh.seek(end_pos, os.SEEK_SET)
-
-    def _parse_id3v1(self, fh):
-        if fh.read(3) == b'TAG':  # check if this is an ID3 v1 tag
-            def asciidecode(x):
-                return self._unpad(codecs.decode(x, self._default_encoding or 'latin1'))
-            fields = fh.read(30 + 30 + 30 + 4 + 30 + 1)
-            self._set_field('title', asciidecode(fields[:30]), overwrite=False)
-            self._set_field('artist', asciidecode(fields[30:60]), overwrite=False)
-            self._set_field('album', asciidecode(fields[60:90]), overwrite=False)
-            self._set_field('year', asciidecode(fields[90:94]), overwrite=False)
-            comment = fields[94:124]
-            if b'\x00\x00' < comment[-2:] < b'\x01\x00':
-                self._set_field('track', str(ord(comment[-1:])), overwrite=False)
-                comment = comment[:-2]
-            self._set_field('comment', asciidecode(comment), overwrite=False)
-            genre_id = ord(fields[124:125])
-            if genre_id < len(ID3.ID3V1_GENRES):
-                self._set_field('genre', ID3.ID3V1_GENRES[genre_id], overwrite=False)
-
     @staticmethod
-    def index_utf16(s, search):
-        for i in range(0, len(s), len(search)):
-            if s[i:i + len(search)] == search:
-                return i
-        return -1
+    def _parse_xing_header(fh):
+        # see: http://www.mp3-tech.org/programmer/sources/vbrheadersdk.zip
+        fh.seek(4, os.SEEK_CUR)  # read over Xing header
+        header_flags = struct.unpack('>i', fh.read(4))[0]
+        frames = byte_count = toc = vbr_scale = None
+        if header_flags & 1:  # FRAMES FLAG
+            frames = struct.unpack('>i', fh.read(4))[0]
+        if header_flags & 2:  # BYTES FLAG
+            byte_count = struct.unpack('>i', fh.read(4))[0]
+        if header_flags & 4:  # TOC FLAG
+            toc = [struct.unpack('>i', fh.read(4))[0] for _ in range(25)]  # 100 bytes
+        if header_flags & 8:  # VBR SCALE FLAG
+            vbr_scale = struct.unpack('>i', fh.read(4))[0]
+        return frames, byte_count, toc, vbr_scale
 
     def _parse_frame(self, fh, id3version=False):
         # ID3v2.2 especially ugly. see: http://id3.org/id3v2-00
@@ -795,49 +823,21 @@ class ID3(TinyTag):
             return frame_size
         return 0
 
-    def _decode_string(self, bytestr, language=False):
-        default_encoding = 'ISO-8859-1'
-        if self._default_encoding:
-            default_encoding = self._default_encoding
-        try:  # it's not my fault, this is the spec.
-            first_byte = bytestr[:1]
-            if first_byte == b'\x00':  # ISO-8859-1
-                bytestr = bytestr[1:]
-                encoding = default_encoding
-            elif first_byte == b'\x01':  # UTF-16 with BOM
-                bytestr = bytestr[1:]
-                # remove language (but leave BOM)
-                if language:
-                    if bytestr[3:5] in (b'\xfe\xff', b'\xff\xfe'):
-                        bytestr = bytestr[3:]
-                    if bytestr[:3].isalpha() and bytestr[3:4] == b'\x00':
-                        bytestr = bytestr[4:]  # remove language
-                    if bytestr[:1] == b'\x00':
-                        bytestr = bytestr[1:]  # strip optional additional null byte
-                # read byte order mark to determine endianness
-                encoding = 'UTF-16be' if bytestr[0:2] == b'\xfe\xff' else 'UTF-16le'
-                # strip the bom if it exists
-                if bytestr[:2] in (b'\xfe\xff', b'\xff\xfe'):
-                    bytestr = bytestr[2:] if len(bytestr) % 2 == 0 else bytestr[2:-1]
-                # remove ADDITIONAL EXTRA BOM :facepalm:
-                if bytestr[:4] == b'\x00\x00\xff\xfe':
-                    bytestr = bytestr[4:]
-            elif first_byte == b'\x02':  # UTF-16LE
-                # strip optional null byte, if byte count uneven
-                bytestr = bytestr[1:-1] if len(bytestr) % 2 == 0 else bytestr[1:]
-                encoding = 'UTF-16le'
-            elif first_byte == b'\x03':  # UTF-8
-                bytestr = bytestr[1:]
-                encoding = 'UTF-8'
-            else:
-                bytestr = bytestr
-                encoding = default_encoding  # wild guess
-            if language and bytestr[:3].isalpha() and bytestr[3:4] == b'\x00':
-                bytestr = bytestr[4:]  # remove language
-            errors = 'ignore' if self._ignore_errors else 'strict'
-            return self._unpad(codecs.decode(bytestr, encoding, errors))
-        except UnicodeDecodeError:
-            raise TinyTagException('Error decoding ID3 Tag!')
+    def _parse_id3v2(self, fh):
+        size, extended, major = self._parse_id3v2_header(fh)
+        if size:
+            end_pos = fh.tell() + size
+            parsed_size = 0
+            if extended:  # just read over the extended header.
+                size_bytes = struct.unpack('4B', _read(fh, 6)[0:4])
+                extd_size = self._calc_size(size_bytes, 7)
+                fh.seek(extd_size - 6, os.SEEK_CUR)  # jump over extended_header
+            while parsed_size < size:
+                frame_size = self._parse_frame(fh, id3version=major)
+                if frame_size == 0:
+                    break
+                parsed_size += frame_size
+            fh.seek(end_pos, os.SEEK_SET)
 
     def _calc_size(self, bytestr, bits_per_byte):
         # length of some mp3 header fields is described by 7 or 8-bit-bytes
